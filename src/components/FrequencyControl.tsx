@@ -5,9 +5,7 @@ interface FrequencyControlProps {
   frequency: number;
   onChange: (freq: number) => void;
   centerFrequency: number;
-  bandwidth: number;
   onCenterFrequencyChange: (freq: number) => void;
-  onBandwidthChange: (bw: number) => void;
 }
 
 // Multipliers for frequency digits (GG.MMM.KKK format).
@@ -26,35 +24,22 @@ const freqMultipliers = [
   1e3,   // index 9: 1 kHz
 ];
 
-// Multipliers for bandwidth digits (MMM.KKK format)
-const bwMultipliers = [
-  1e8,   // index 0: 100 MHz
-  1e7,   // index 1: 10 MHz
-  1e6,   // index 2: 1 MHz
-  0,     // index 3: decimal point
-  1e5,   // index 4: 100 kHz
-  1e4,   // index 5: 10 kHz
-  1e3,   // index 6: 1 kHz
-];
+type FreqControl = 'freq' | 'center';
 
 const FrequencyControl = ({
   frequency,
   onChange,
   centerFrequency,
-  bandwidth,
   onCenterFrequencyChange,
-  onBandwidthChange
 }: FrequencyControlProps) => {
   const [activeDigit, setActiveDigit] = useState<string | null>(null);
   const intervalRef = useRef<NodeJS.Timeout | null>(null);
   const frequencyRef = useRef(frequency);
   const centerFrequencyRef = useRef(centerFrequency);
-  const bandwidthRef = useRef(bandwidth);
 
   // Keep refs in sync with props
   frequencyRef.current = frequency;
   centerFrequencyRef.current = centerFrequency;
-  bandwidthRef.current = bandwidth;
 
   const formatFrequency = (freq: number): string[] => {
     // Format as GG.MMM.KKK (8 digits: 2 GHz + 3 MHz + 3 kHz)
@@ -77,51 +62,25 @@ const FrequencyControl = ({
     ];
   };
 
-  const formatBandwidth = (bw: number): string[] => {
-    // Format as MMM.KKK (6 digits: 3 MHz + 3 kHz)
-    // Supports 001.750 to 200.000 MHz
-    const khz = Math.floor(bw / 1e3);
-    const mhzPart = Math.floor(khz / 1e3);
-    const khzPart = khz % 1e3;
-
-    const mhzStr = mhzPart.toString().padStart(3, '0');
-    const khzStr = khzPart.toString().padStart(3, '0');
-
-    return [
-      ...mhzStr.split(''),
-      '.',
-      ...khzStr.split(''),
-    ];
-  };
-
   const adjustValue = useCallback((
-    control: 'freq' | 'center' | 'bw',
+    control: FreqControl,
     digitIndex: number,
     direction: 'up' | 'down'
   ) => {
+    const multiplier = freqMultipliers[digitIndex];
+    if (multiplier === 0) return;
+    const delta = direction === 'up' ? multiplier : -multiplier;
     if (control === 'freq') {
-      const multiplier = freqMultipliers[digitIndex];
-      if (multiplier === 0) return;
-      const delta = direction === 'up' ? multiplier : -multiplier;
       const newFreq = Math.max(0, Math.min(6e9, frequencyRef.current + delta));
       onChange(newFreq);
-    } else if (control === 'center') {
-      const multiplier = freqMultipliers[digitIndex];
-      if (multiplier === 0) return;
-      const delta = direction === 'up' ? multiplier : -multiplier;
+    } else {
       const newFreq = Math.max(0, Math.min(6e9, centerFrequencyRef.current + delta));
       onCenterFrequencyChange(newFreq);
-    } else if (control === 'bw') {
-      const multiplier = bwMultipliers[digitIndex];
-      if (multiplier === 0) return;
-      const delta = direction === 'up' ? multiplier : -multiplier;
-      const newBw = Math.max(1.75e6, Math.min(200e6, bandwidthRef.current + delta));
-      onBandwidthChange(newBw);
     }
-  }, [onChange, onCenterFrequencyChange, onBandwidthChange]);
+  }, [onChange, onCenterFrequencyChange]);
 
   const startContinuousAdjust = useCallback((
-    control: 'freq' | 'center' | 'bw',
+    control: FreqControl,
     digitIndex: number,
     direction: 'up' | 'down'
   ) => {
@@ -140,7 +99,7 @@ const FrequencyControl = ({
 
   const renderDigitControl = (
     digits: string[],
-    control: 'freq' | 'center' | 'bw',
+    control: FreqControl,
     label: string
   ) => {
     return (
@@ -217,7 +176,6 @@ const FrequencyControl = ({
 
   const freqDigits = formatFrequency(frequency);
   const centerDigits = formatFrequency(centerFrequency);
-  const bwDigits = formatBandwidth(bandwidth);
 
   return (
     <div className="panel">
@@ -226,7 +184,6 @@ const FrequencyControl = ({
       <div className="flex items-center justify-center gap-6 py-6">
         {renderDigitControl(centerDigits, 'center', 'Center')}
         {renderDigitControl(freqDigits, 'freq', 'Tuned')}
-        {renderDigitControl(bwDigits, 'bw', 'Span')}
       </div>
 
       {/* Quick frequency buttons */}

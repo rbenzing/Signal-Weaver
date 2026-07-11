@@ -15,9 +15,7 @@ function makeProps(overrides: Partial<Parameters<typeof FrequencyControl>[0]> = 
     frequency: 105_500_000,        // 105.500 MHz
     onChange: vi.fn(),
     centerFrequency: 105_500_000,
-    bandwidth: 6_000_000,
     onCenterFrequencyChange: vi.fn(),
-    onBandwidthChange: vi.fn(),
     ...overrides,
   };
 }

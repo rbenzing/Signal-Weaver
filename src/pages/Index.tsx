@@ -143,9 +143,7 @@ const Index = () => {
             frequency={frequency}
             onChange={handleFrequencyChange}
             centerFrequency={sdr.centerFrequency}
-            bandwidth={bandwidth}
             onCenterFrequencyChange={handleCenterFrequencyChange}
-            onBandwidthChange={handleBandwidthChange}
           />
           <SpectrumDisplay
             centerFreq={frequency}
