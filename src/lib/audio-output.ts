@@ -32,8 +32,10 @@ export class AudioOutput implements IAudioOutput {
   private gainNode: GainNode | null = null;
   private nextStartTime = 0;
   private isPlaying = false;
+  private _wasSuspended = false;
   private _sampleRate = 48000;
   private _volume = 0.75;
+  private _muted = false;
   private _outputDeviceId: string = 'default';
   private pendingSamples: Float32Array[] = [];
   private pendingLength = 0;
@@ -46,6 +48,10 @@ export class AudioOutput implements IAudioOutput {
   }
 
   async init(sampleRate = 48000): Promise<void> {
+    // Idempotent: tear down any existing context first so a second init()
+    // (e.g. a double startStreaming) can't orphan the previous AudioContext
+    // and leave its scheduled sources playing. Browsers cap ~6 contexts/page.
+    if (this.audioCtx) this.stop();
     this._sampleRate = sampleRate;
     this.audioCtx = new AudioContext({ sampleRate });
 
@@ -66,7 +72,7 @@ export class AudioOutput implements IAudioOutput {
 
     this.gainNode = this.audioCtx.createGain();
     this.gainNode.connect(this.audioCtx.destination);
-    this.gainNode.gain.value = this._volume;
+    this.gainNode.gain.value = this._muted ? 0 : this._volume;
     // Start scheduling SCHEDULE_AHEAD_MS from now so the first buffer has time
     // to reach the browser's audio renderer before it's due to play.
     this.nextStartTime = this.audioCtx.currentTime + SCHEDULE_AHEAD_MS / 1000;
@@ -87,12 +93,29 @@ export class AudioOutput implements IAudioOutput {
 
   private _currentMode: DemodMode = 'FM';
 
-  play(samples: Float32Array, sourceSampleRate = this._sampleRate, mode: DemodMode = 'FM'): void {
+  play(samples: Float32Array, sourceSampleRate: number, mode: DemodMode): void {
     this._currentMode = mode;
     if (!this.audioCtx || !this.gainNode || !this.isPlaying || samples.length === 0) return;
 
+    // A suspended context (tab backgrounded / autoplay gate) has a frozen clock;
+    // scheduling against it balloons the lookahead and drops audio via the
+    // overflow path. Kick a resume, keep a bounded backlog, and restart the
+    // schedule clock from the live time once it resumes.
     if (this.audioCtx.state === 'suspended') {
-      this.audioCtx.resume();
+      this.audioCtx.resume().catch(() => {});
+      this._sourceSampleRate = sourceSampleRate;
+      this.pendingSamples.push(samples);
+      this.pendingLength += samples.length;
+      const maxPending = (MAX_LOOKAHEAD_MS / 1000) * sourceSampleRate;
+      while (this.pendingLength > maxPending && this.pendingSamples.length > 1) {
+        this.pendingLength -= this.pendingSamples.shift()!.length;
+      }
+      this._wasSuspended = true;
+      return;
+    }
+    if (this._wasSuspended) {
+      this._wasSuspended = false;
+      this.nextStartTime = this.audioCtx.currentTime + SCHEDULE_AHEAD_MS / 1000;
     }
 
     // Flush pending samples if sample rate changed mid-stream
@@ -151,6 +174,7 @@ export class AudioOutput implements IAudioOutput {
       merged.set(chunk, offset);
       offset += chunk.length;
     }
+    const flushedChunks = this.pendingSamples.length; // capture before reset for the log
     this.pendingSamples = [];
     this.pendingLength = 0;
 
@@ -194,19 +218,22 @@ export class AudioOutput implements IAudioOutput {
         `📊 Audio ${status} | Buffers: ${this._buffersScheduled} | ` +
         `Lookahead: ${lookaheadMs.toFixed(0)}ms (range: ${MIN_LOOKAHEAD_MS}-${MAX_LOOKAHEAD_MS}ms) | ` +
         `Last: ${merged.length} samples @ ${this._sourceSampleRate} Hz | ` +
-        `Pending: ${this.pendingSamples.length} chunks, ${this.pendingLength} samples`
+        `Flushed: ${flushedChunks} chunks`
       );
     }
   }
 
   setVolume(volume: number): void {
     this._volume = Math.max(0, Math.min(1, volume / 100));
-    if (this.gainNode) {
+    // Respect an active mute — changing the volume slider while muted must not
+    // un-mute playback (volume and mute are driven by independent effects).
+    if (this.gainNode && !this._muted) {
       this.gainNode.gain.value = this._volume;
     }
   }
 
   setMuted(muted: boolean): void {
+    this._muted = muted;
     if (this.gainNode) {
       this.gainNode.gain.value = muted ? 0 : this._volume;
     }

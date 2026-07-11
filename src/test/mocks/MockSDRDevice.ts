@@ -17,6 +17,8 @@ export class MockSDRDevice implements ISDRDevice {
   vgaGainDb: number | null = null;
   ampEnabled: boolean | null = null;
   rxCallback: ((data: Int8Array) => void) | null = null;
+  endCallback: ((error?: Error) => void) | null = null;
+  startRxCount = 0;
   disconnectCalled = false;
   stopStreamingCalled = false;
 
@@ -59,13 +61,19 @@ export class MockSDRDevice implements ISDRDevice {
     this.ampEnabled = enabled;
   }
 
-  async startRx(callback: (data: Int8Array) => void): Promise<void> {
+  async startRx(
+    callback: (data: Int8Array) => void,
+    onEnd?: (error?: Error) => void,
+  ): Promise<void> {
+    this.startRxCount++;
     this.rxCallback = callback;
+    this.endCallback = onEnd ?? null;
   }
 
   async stopStreaming(): Promise<void> {
     this.stopStreamingCalled = true;
     this.rxCallback = null;
+    this.endCallback = null;
   }
 
   // Test helpers ————————————————————————————————————————————————————————————
@@ -76,6 +84,15 @@ export class MockSDRDevice implements ISDRDevice {
       throw new Error('MockSDRDevice: simulateData() called before startRx()');
     }
     this.rxCallback(data);
+  }
+
+  /** Simulate an unexpected stream termination (transfer error / unplug). */
+  simulateStreamError(error = new Error('mock stream error')): void {
+    this._isConnected = false;
+    const notify = this.endCallback;
+    this.endCallback = null;
+    this.rxCallback = null;
+    notify?.(error);
   }
 
   /**

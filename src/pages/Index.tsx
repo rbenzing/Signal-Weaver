@@ -57,40 +57,17 @@ const Index = () => {
     }
   };
 
-  const handleModeChange = (newMode: string) => {
-    setMode(newMode as DemodMode);
-    sdr.setMode(newMode as DemodMode);
-  };
-
-  const handleFrequencyChange = (freq: number) => {
-    setFrequency(freq);
-    sdr.setFrequency(freq);
-  };
-
-  const handleSampleRateChange = (rate: number) => {
-    setSampleRate(rate);
-    sdr.setSampleRate(rate);
-  };
-
-  const handleBandwidthChange = (bw: number) => {
-    setBandwidth(bw);
-    sdr.setBasebandFilter(bw);
-  };
-
-  const handleLnaChange = (gain: number) => {
-    setLnaGain(gain);
-    sdr.setLnaGain(gain);
-  };
-
-  const handleVgaChange = (gain: number) => {
-    setVgaGain(gain);
-    sdr.setVgaGain(gain);
-  };
-
-  const handleAmpToggle = (enabled: boolean) => {
-    setAmpEnabled(enabled);
-    sdr.setAmpEnable(enabled);
-  };
+  // These update local state only; useSDR's prop-sync effects push each change
+  // to the DSP pipeline and (when connected) the hardware. Center and tuned map
+  // to the same value in the current no-offset tuning model.
+  const handleModeChange = (newMode: string) => setMode(newMode as DemodMode);
+  const handleFrequencyChange = (freq: number) => setFrequency(freq);
+  const handleCenterFrequencyChange = (freq: number) => setFrequency(freq);
+  const handleSampleRateChange = (rate: number) => setSampleRate(rate);
+  const handleBandwidthChange = (bw: number) => setBandwidth(bw);
+  const handleLnaChange = (gain: number) => setLnaGain(gain);
+  const handleVgaChange = (gain: number) => setVgaGain(gain);
+  const handleAmpToggle = (enabled: boolean) => setAmpEnabled(enabled);
 
   return (
     <div className="min-h-screen bg-background p-2 flex flex-col gap-2">
@@ -167,7 +144,7 @@ const Index = () => {
             onChange={handleFrequencyChange}
             centerFrequency={sdr.centerFrequency}
             bandwidth={bandwidth}
-            onCenterFrequencyChange={sdr.setCenterFrequency}
+            onCenterFrequencyChange={handleCenterFrequencyChange}
             onBandwidthChange={handleBandwidthChange}
           />
           <SpectrumDisplay

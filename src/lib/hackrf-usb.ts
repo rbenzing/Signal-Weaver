@@ -58,6 +58,7 @@ export class HackRFDevice implements ISDRDevice {
   private bulkInEndpoint = 0;
   private streaming = false;
   private onData: ((samples: Int8Array) => void) | null = null;
+  private onEnd: ((error?: Error) => void) | null = null;
   private interfaceNumber = 0;
 
   get isConnected(): boolean {
@@ -241,6 +242,7 @@ export class HackRFDevice implements ISDRDevice {
     const result = await this.controlIn(HackRFRequest.SET_LNA_GAIN, 0, 1, rounded);
     const success = result.getUint8(0);
     console.log(`HackRF: LNA gain → ${rounded} dB (success=${success})`);
+    if (!success) console.warn(`HackRF: LNA gain ${rounded} dB was rejected by firmware`);
   }
 
   async setVgaGain(gain: number): Promise<void> {
@@ -249,6 +251,7 @@ export class HackRFDevice implements ISDRDevice {
     const result = await this.controlIn(HackRFRequest.SET_VGA_GAIN, 0, 1, rounded);
     const success = result.getUint8(0);
     console.log(`HackRF: VGA gain → ${rounded} dB (success=${success})`);
+    if (!success) console.warn(`HackRF: VGA gain ${rounded} dB was rejected by firmware`);
   }
 
   async setTxVgaGain(gain: number): Promise<void> {
@@ -257,6 +260,7 @@ export class HackRFDevice implements ISDRDevice {
     const result = await this.controlIn(HackRFRequest.SET_TXVGA_GAIN, 0, 1, clamped);
     const success = result.getUint8(0);
     console.log(`HackRF: TX VGA gain → ${clamped} dB (success=${success})`);
+    if (!success) console.warn(`HackRF: TX VGA gain ${clamped} dB was rejected by firmware`);
   }
 
   async setAmpEnable(enabled: boolean): Promise<void> {
@@ -268,8 +272,18 @@ export class HackRFDevice implements ISDRDevice {
     console.log(`HackRF: mode → ${TransceiverMode[mode]}`);
   }
 
-  async startRx(onData: (samples: Int8Array) => void): Promise<void> {
+  async startRx(
+    onData: (samples: Int8Array) => void,
+    onEnd?: (error?: Error) => void,
+  ): Promise<void> {
+    // Re-entrancy guard: a second startRx() while already streaming would launch
+    // a parallel readLoop issuing transferIn on the same bulk endpoint.
+    if (this.streaming) {
+      console.warn('HackRF: startRx() ignored — already streaming');
+      return;
+    }
     this.onData = onData;
+    this.onEnd = onEnd ?? null;
     this.streaming = true;
     await this.setTransceiverMode(TransceiverMode.RX);
     this.readLoop();
@@ -281,7 +295,10 @@ export class HackRFDevice implements ISDRDevice {
   }
 
   async stopStreaming(): Promise<void> {
+    // Intentional stop: clear onEnd first so the readLoop unwinding doesn't
+    // fire the unexpected-termination callback.
     this.streaming = false;
+    this.onEnd = null;
     try { await this.setTransceiverMode(TransceiverMode.OFF); } catch { /* */ }
   }
 
@@ -289,16 +306,31 @@ export class HackRFDevice implements ISDRDevice {
     while (this.streaming && this.device?.opened) {
       try {
         const result = await this.device.transferIn(this.bulkInEndpoint, 16384);
-        if (result.status === 'ok' && result.data && result.data.byteLength > 0) {
-          // CRITICAL: Use byteOffset/byteLength from DataView — the underlying
-          // ArrayBuffer may be larger than the valid transfer data.
-          const dv = result.data;
-          this.onData?.(new Int8Array(dv.buffer, dv.byteOffset, dv.byteLength));
-        } else if (result.status === 'stall') {
-          await this.device.clearHalt('in', this.bulkInEndpoint);
+        if (result.status === 'ok') {
+          if (result.data && result.data.byteLength > 0) {
+            // CRITICAL: Use byteOffset/byteLength from DataView — the underlying
+            // ArrayBuffer may be larger than the valid transfer data.
+            const dv = result.data;
+            this.onData?.(new Int8Array(dv.buffer, dv.byteOffset, dv.byteLength));
+          }
+          // A zero-byte 'ok' just loops again; transferIn blocks until data.
+        } else if (result.status === 'stall' || result.status === 'babble') {
+          // Endpoint halted (stall) or overflowed (babble): clear the halt and
+          // back off briefly so a persistent fault can't spin the CPU at 100%.
+          try { await this.device.clearHalt('in', this.bulkInEndpoint); } catch { /* */ }
+          await new Promise(resolve => setTimeout(resolve, 2));
         }
       } catch (error) {
-        if (this.streaming) console.error('HackRF bulk read error:', error);
+        // A transfer failure or an exception thrown from onData ends the stream.
+        // Mark it stopped and notify the orchestrator so it can't leave the UI
+        // showing an active stream with dead audio and no recovery path.
+        if (this.streaming) {
+          console.error('HackRF bulk read error:', error);
+          this.streaming = false;
+          const notify = this.onEnd;
+          this.onEnd = null;
+          notify?.(error as Error);
+        }
         break;
       }
     }

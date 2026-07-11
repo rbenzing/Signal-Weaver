@@ -10,10 +10,12 @@ interface FrequencyControlProps {
   onBandwidthChange: (bw: number) => void;
 }
 
-// Multipliers for frequency digits (GG.MMM.KKK format)
+// Multipliers for frequency digits (GG.MMM.KKK format).
+// The two GHz digits are tens-of-GHz (1e10) and ones-of-GHz (1e9); getting
+// these wrong makes the GHz steppers move the wrong decade.
 const freqMultipliers = [
-  1e9,   // index 0: 1 GHz
-  1e8,   // index 1: 100 MHz
+  1e10,  // index 0: 10 GHz  (tens-of-GHz digit)
+  1e9,   // index 1: 1 GHz   (ones-of-GHz digit)
   0,     // index 2: decimal point
   1e8,   // index 3: 100 MHz
   1e7,   // index 4: 10 MHz

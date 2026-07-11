@@ -137,6 +137,50 @@ describe('AudioOutput.play() signature', () => {
 });
 
 // ---------------------------------------------------------------------------
+// Mute / volume interaction (regression: volume change must not un-mute)
+// ---------------------------------------------------------------------------
+
+describe('AudioOutput mute + volume interaction', () => {
+  function initWithCapturedGain() {
+    let gainNode: ReturnType<typeof createGainNodeMock> | null = null;
+    (globalThis as typeof globalThis & { AudioContext: unknown }).AudioContext = vi.fn(() => ({
+      ...mockAudioCtx,
+      createGain: vi.fn(() => {
+        gainNode = createGainNodeMock();
+        return gainNode;
+      }),
+    }));
+    return () => gainNode!;
+  }
+
+  it('changing the volume while muted keeps the output silenced', async () => {
+    const getGain = initWithCapturedGain();
+    const output = new AudioOutput();
+    await output.init();
+
+    output.setVolume(80);
+    output.setMuted(true);
+    expect(getGain().gain.value).toBe(0);
+
+    // Volume slider moved while muted — gain must stay 0, not jump to 0.5.
+    output.setVolume(50);
+    expect(getGain().gain.value).toBe(0);
+
+    // Unmuting restores the most recently set volume.
+    output.setMuted(false);
+    expect(getGain().gain.value).toBeCloseTo(0.5);
+  });
+
+  it('init() applies gain 0 when muted before init', async () => {
+    const getGain = initWithCapturedGain();
+    const output = new AudioOutput();
+    output.setMuted(true);
+    await output.init();
+    expect(getGain().gain.value).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // setOutputDevice()
 // ---------------------------------------------------------------------------
 

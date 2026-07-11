@@ -17,10 +17,13 @@ function zeroIQ(byteLength: number): Int8Array {
 // One full USB packet at 8 MS/s is 16 384 bytes = 8 192 IQ pairs
 const PACKET_BYTES = 16384;
 
-// Startup discard target
-const DISCARD_TARGET = 100_000;
+// Startup discard target — must match SAMPLES_TO_DISCARD in dsp-pipeline.ts.
+// (Deliberately reduced from the legacy 100k to 10k: PLL settles in ~1-2ms;
+// 10k samples @ 8 MS/s = 1.25ms. Kept in sync here so the warm-up assertions
+// track the real pipeline behavior.)
+const DISCARD_TARGET = 10_000;
 const PACKET_SAMPLES = PACKET_BYTES / 2; // 8 192 IQ samples per packet
-const WARM_UP_PACKETS = Math.ceil(DISCARD_TARGET / PACKET_SAMPLES); // ~13 packets
+const WARM_UP_PACKETS = Math.ceil(DISCARD_TARGET / PACKET_SAMPLES); // 2 packets
 
 describe('DSPPipeline — construction', () => {
   it('can be instantiated with (mode, sampleRate, offsetHz) without throwing', () => {
@@ -279,5 +282,17 @@ describe('DSPPipeline — noiseFloor (S-12)', () => {
       const result = pipeline.process(iqData);
       expect(result.noiseFloor).toBeLessThanOrEqual(result.peak);
     }
+  });
+});
+
+describe('DSPPipeline — FM de-emphasis guard (regression)', () => {
+  it('does not throw when a post-warmup block decimates to zero audio samples', () => {
+    const pipeline = new DSPPipeline('FM', 8e6, 0);
+    // Clear the warm-up window with full packets so the next block produces audio.
+    for (let i = 0; i < WARM_UP_PACKETS; i++) pipeline.process(zeroIQ(PACKET_BYTES));
+    // A tiny block (2 IQ samples) decimates to a zero-length audio frame; the FM
+    // de-emphasis path must not deref a null filter (the audioSampleRate===0 vs
+    // lastEffectiveAudioRate===0 sentinel collision).
+    expect(() => pipeline.process(zeroIQ(4))).not.toThrow();
   });
 });

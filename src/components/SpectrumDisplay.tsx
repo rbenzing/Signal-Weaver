@@ -17,8 +17,15 @@ const SpectrumDisplay = ({ centerFreq, bandwidth, isActive, spectrumData = [] }:
     if (!canvas || !waterfall) return;
 
     const ctx = canvas.getContext('2d');
-    const wtfCtx = waterfall.getContext('2d');
+    // willReadFrequently: the waterfall does a getImageData/putImageData readback
+    // every frame; without this hint Chrome keeps the canvas GPU-backed and each
+    // readback stalls the pipeline.
+    const wtfCtx = waterfall.getContext('2d', { willReadFrequently: true });
     if (!ctx || !wtfCtx) return;
+
+    // Reset the trace's glow so the background fill and grid lines (and the next
+    // frame) aren't drawn with a leftover cyan shadow.
+    ctx.shadowBlur = 0;
 
     // Clear and draw spectrum background
     ctx.fillStyle = 'hsl(220, 20%, 4%)';
@@ -54,7 +61,9 @@ const SpectrumDisplay = ({ centerFreq, bandwidth, isActive, spectrumData = [] }:
 
       spectrumData.forEach((value, i) => {
         const x = (i / spectrumData.length) * canvas.width;
-        const normalizedValue = (value + 100) / 80;
+        // Clamp to [0,1]: bins outside the -100..-20 dB window would otherwise
+        // draw above the canvas (negative Y) or push the waterfall hue negative.
+        const normalizedValue = Math.max(0, Math.min(1, (value + 100) / 80));
         const y = canvas.height - (normalizedValue * canvas.height);
         
         if (i === 0) {
@@ -65,6 +74,7 @@ const SpectrumDisplay = ({ centerFreq, bandwidth, isActive, spectrumData = [] }:
       });
 
       ctx.stroke();
+      ctx.shadowBlur = 0; // Drop the glow before the fill and waterfall draws.
 
       // Fill under the curve
       ctx.lineTo(canvas.width, canvas.height);
@@ -80,7 +90,9 @@ const SpectrumDisplay = ({ centerFreq, bandwidth, isActive, spectrumData = [] }:
       // Draw new line at top
       spectrumData.forEach((value, i) => {
         const x = (i / spectrumData.length) * waterfall.width;
-        const normalizedValue = (value + 100) / 80;
+        // Clamp to [0,1]: bins outside the -100..-20 dB window would otherwise
+        // draw above the canvas (negative Y) or push the waterfall hue negative.
+        const normalizedValue = Math.max(0, Math.min(1, (value + 100) / 80));
         
         const hue = 240 - normalizedValue * 240;
         wtfCtx.fillStyle = `hsl(${hue}, 100%, ${30 + normalizedValue * 40}%)`;

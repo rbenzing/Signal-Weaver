@@ -50,18 +50,42 @@ export function fft(re: Float32Array, im: Float32Array): void {
   }
 }
 
+// Caches keyed by fftSize. The Blackman-Harris window depends only on fftSize,
+// so recomputing 3 cosines/bin on every call (~976×/sec) was pure waste; the
+// re/im scratch buffers never escape computeSpectrum, so they can be reused too.
+// The returned spectrum IS freshly allocated because it is handed to the caller.
+const windowCache = new Map<number, Float32Array>();
+const fftScratchCache = new Map<number, { re: Float32Array; im: Float32Array }>();
+
+function blackmanHarrisWindow(fftSize: number): Float32Array {
+  let win = windowCache.get(fftSize);
+  if (!win) {
+    win = new Float32Array(fftSize);
+    for (let i = 0; i < fftSize; i++) {
+      win[i] = 0.35875
+        - 0.48829 * Math.cos((2 * Math.PI * i) / (fftSize - 1))
+        + 0.14128 * Math.cos((4 * Math.PI * i) / (fftSize - 1))
+        - 0.01168 * Math.cos((6 * Math.PI * i) / (fftSize - 1));
+    }
+    windowCache.set(fftSize, win);
+  }
+  return win;
+}
+
 /**
  * Compute power spectrum in dB from I/Q samples
  */
 export function computeSpectrum(iSamples: Float32Array, qSamples: Float32Array, fftSize: number): Float32Array {
-  const re = new Float32Array(fftSize);
-  const im = new Float32Array(fftSize);
+  const win = blackmanHarrisWindow(fftSize);
+  let scratch = fftScratchCache.get(fftSize);
+  if (!scratch) {
+    scratch = { re: new Float32Array(fftSize), im: new Float32Array(fftSize) };
+    fftScratchCache.set(fftSize, scratch);
+  }
+  const { re, im } = scratch;
 
   for (let i = 0; i < fftSize; i++) {
-    const w = 0.35875
-      - 0.48829 * Math.cos((2 * Math.PI * i) / (fftSize - 1))
-      + 0.14128 * Math.cos((4 * Math.PI * i) / (fftSize - 1))
-      - 0.01168 * Math.cos((6 * Math.PI * i) / (fftSize - 1));
+    const w = win[i];
     re[i] = (iSamples[i] || 0) * w;
     im[i] = (qSamples[i] || 0) * w;
   }
@@ -176,58 +200,6 @@ export function decimate(input: Float32Array, factor: number): Float32Array {
 }
 
 /**
- * Low-pass FIR filter (moving average with configurable taps)
- */
-export function lowPassFilter(input: Float32Array, taps: number): Float32Array {
-  if (taps <= 1) return input;
-  const output = new Float32Array(input.length);
-  const invTaps = 1 / taps;
-
-  let sum = 0;
-  for (let i = 0; i < input.length; i++) {
-    sum += input[i];
-    if (i >= taps) {
-      sum -= input[i - taps];
-    }
-    output[i] = sum * invTaps;
-  }
-
-  return output;
-}
-
-/**
- * Decimate complex I/Q data by an exact integer factor.
- * Uses a single-stage approach: low-pass filter then subsample.
- * The filter has enough taps to adequately suppress aliasing.
- */
-export function decimateIQ(
-  iSamples: Float32Array,
-  qSamples: Float32Array,
-  factor: number
-): { i: Float32Array; q: Float32Array } {
-  if (factor <= 1) return { i: new Float32Array(iSamples), q: new Float32Array(qSamples) };
-
-  // CRITICAL: taps must NOT exceed the decimation factor, otherwise the moving average
-  // filter's -3dB point drops below the signal bandwidth and destroys the content.
-  // With taps = factor, -3dB ≈ 0.443 × fs/factor, which equals 0.443 × output_rate.
-  // For FM at 8MS/s→1MHz (factor=8): -3dB at 443kHz, preserving ±100kHz FM signal.
-  const taps = Math.min(factor, 64);
-  const filtI = lowPassFilter(iSamples, taps);
-  const filtQ = lowPassFilter(qSamples, taps);
-
-  // Subsample by exact factor
-  const outLen = Math.floor(iSamples.length / factor);
-  const outI = new Float32Array(outLen);
-  const outQ = new Float32Array(outLen);
-  for (let i = 0; i < outLen; i++) {
-    outI[i] = filtI[i * factor];
-    outQ[i] = filtQ[i * factor];
-  }
-
-  return { i: outI, q: outQ };
-}
-
-/**
  * FM de-emphasis filter (IIR low-pass, first order)
  * Broadcast FM pre-emphasizes audio with a 75μs time constant (US/Japan)
  * to reduce high-frequency noise. This filter inverts that, restoring flat response.
@@ -298,7 +270,7 @@ export class DCBlocker {
 /**
  * Stateful moving-average low-pass filter.
  *
- * The stateless `lowPassFilter` function resets its accumulator to 0 on every
+ * A stateless per-block moving average resets its accumulator to 0 on every
  * call, which creates a transient ramp-up over the first `taps` output samples.
  * After audio decimation this manifests as a single attenuated sample (≈ 1/taps
  * amplitude) at the start of every USB transfer batch — repeating at ~976 Hz

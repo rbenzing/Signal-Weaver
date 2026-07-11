@@ -52,7 +52,16 @@ export interface ISDRDevice {
   setLnaGain(db: number): Promise<void>;
   setVgaGain(db: number): Promise<void>;
   setAmpEnable(enabled: boolean): Promise<void>;
-  startRx(callback: (data: Int8Array) => void): Promise<void>;
+  /**
+   * Begin RX streaming. `callback` receives each raw I/Q block.
+   * `onEnd` (optional) fires once if the stream terminates unexpectedly
+   * (transfer error, thrown callback, physical unplug) — NOT on an
+   * intentional stopStreaming(). Lets the orchestrator reflect a dead stream.
+   */
+  startRx(
+    callback: (data: Int8Array) => void,
+    onEnd?: (error?: Error) => void,
+  ): Promise<void>;
   stopStreaming(): Promise<void>;
 }
 

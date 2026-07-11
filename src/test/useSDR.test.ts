@@ -8,6 +8,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useSDR } from '../hooks/useSDR';
+import type { UseSDROptions } from '../hooks/useSDR';
 import { MockSDRDevice } from './mocks/MockSDRDevice';
 import { MockAudioOutput } from './mocks/MockAudioOutput';
 import { MockDSPPipeline } from './mocks/MockDSPPipeline';
@@ -279,5 +280,131 @@ describe('useSDR — connectionType (S-14)', () => {
     });
     const ct: 'webusb' | null = result.current.connectionType;
     expect(ct).toBe('webusb');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// startStreaming in-flight guard (no double start)
+// ---------------------------------------------------------------------------
+
+describe('useSDR — startStreaming guard', () => {
+  it('a second startStreaming while active does not re-init audio or re-register RX', async () => {
+    const { mockDevice, mockAudio, mockPipeline } = makeMocks();
+    const { result } = renderHook(() =>
+      useSDR({ _device: mockDevice, _audio: mockAudio, _pipeline: mockPipeline }),
+    );
+    await act(async () => {
+      await result.current.connect();
+    });
+    await act(async () => {
+      await result.current.startStreaming();
+    });
+    await act(async () => {
+      await result.current.startStreaming(); // should be ignored
+    });
+    expect(mockDevice.startRxCount).toBe(1);
+    expect(mockAudio.initCount).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Unexpected stream end (device onEnd callback)
+// ---------------------------------------------------------------------------
+
+describe('useSDR — unexpected stream end', () => {
+  it('device-reported stream death resets isActive and stops audio', async () => {
+    const { mockDevice, mockAudio, mockPipeline } = makeMocks();
+    const { result } = renderHook(() =>
+      useSDR({ _device: mockDevice, _audio: mockAudio, _pipeline: mockPipeline }),
+    );
+    await act(async () => {
+      await result.current.connect();
+      await result.current.startStreaming();
+    });
+    expect(result.current.isActive).toBe(true);
+
+    act(() => {
+      mockDevice.simulateStreamError();
+    });
+
+    expect(result.current.isActive).toBe(false);
+    expect(mockAudio.stopCalled).toBe(true);
+  });
+
+  it('streaming can be restarted after an unexpected end', async () => {
+    const { mockDevice, mockAudio, mockPipeline } = makeMocks();
+    const { result } = renderHook(() =>
+      useSDR({ _device: mockDevice, _audio: mockAudio, _pipeline: mockPipeline }),
+    );
+    await act(async () => {
+      await result.current.connect();
+      await result.current.startStreaming();
+    });
+    act(() => {
+      mockDevice.simulateStreamError();
+    });
+    await act(async () => {
+      await result.current.connect();
+      await result.current.startStreaming();
+    });
+    expect(mockDevice.startRxCount).toBe(2);
+    expect(result.current.isActive).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Center / tuned frequency stay consistent (no silent ref clobber)
+// ---------------------------------------------------------------------------
+
+describe('useSDR — center/tuned frequency consistency', () => {
+  it('setCenterFrequency updates centerFrequency AND tunedFrequency state and retunes hardware', async () => {
+    const { mockDevice, mockAudio, mockPipeline } = makeMocks();
+    const { result } = renderHook(() =>
+      useSDR({ _device: mockDevice, _audio: mockAudio, _pipeline: mockPipeline }),
+    );
+    await act(async () => {
+      await result.current.connect();
+    });
+    await act(async () => {
+      await result.current.setCenterFrequency(88.5e6);
+    });
+    expect(result.current.centerFrequency).toBe(88.5e6);
+    expect(result.current.tunedFrequency).toBe(88.5e6);
+    expect(mockDevice.frequencyHz).toBe(88.5e6);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Prop-driven sync (props are honored without an imperative setter call)
+// ---------------------------------------------------------------------------
+
+describe('useSDR — prop-driven sync', () => {
+  it('changing the frequency prop retunes the connected device', async () => {
+    const { mockDevice, mockAudio, mockPipeline } = makeMocks();
+    const base: UseSDROptions = { _device: mockDevice, _audio: mockAudio, _pipeline: mockPipeline };
+    const { result, rerender } = renderHook(
+      (props: UseSDROptions) => useSDR(props),
+      { initialProps: { ...base, frequency: 100e6 } },
+    );
+    await act(async () => {
+      await result.current.connect();
+    });
+    await act(async () => {
+      rerender({ ...base, frequency: 101e6 });
+    });
+    expect(mockDevice.frequencyHz).toBe(101e6);
+  });
+
+  it('changing the mode prop updates the pipeline', () => {
+    const { mockDevice, mockAudio, mockPipeline } = makeMocks();
+    const base: UseSDROptions = { _device: mockDevice, _audio: mockAudio, _pipeline: mockPipeline };
+    const { rerender } = renderHook(
+      (props: UseSDROptions) => useSDR(props),
+      { initialProps: { ...base, mode: 'FM' } },
+    );
+    act(() => {
+      rerender({ ...base, mode: 'AM' });
+    });
+    expect(mockPipeline.currentMode).toBe('AM');
   });
 });

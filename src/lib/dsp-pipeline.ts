@@ -19,6 +19,36 @@ import {
 
 const FFT_SIZE = 1024;
 const AUDIO_SAMPLE_RATE = 48000;
+
+/**
+ * In-place quickselect — returns the k-th smallest element (0-indexed) of `arr`,
+ * reordering it. O(n) average, vs O(n log n) for a full sort when only one
+ * order statistic (the noise-floor percentile) is needed.
+ */
+function quickSelect(arr: Float32Array, k: number): number {
+  let lo = 0;
+  let hi = arr.length - 1;
+  while (lo < hi) {
+    const pivot = arr[(lo + hi) >> 1];
+    let i = lo;
+    let j = hi;
+    while (i <= j) {
+      while (arr[i] < pivot) i++;
+      while (arr[j] > pivot) j--;
+      if (i <= j) {
+        const tmp = arr[i];
+        arr[i] = arr[j];
+        arr[j] = tmp;
+        i++;
+        j--;
+      }
+    }
+    if (k <= j) hi = j;
+    else if (k >= i) lo = i;
+    else break;
+  }
+  return arr[k];
+}
 // HackRF PLL settles within ~1-2ms of entering RX mode. 10,000 samples at
 // 8 MS/s = 1.25ms — enough to absorb DC transients without adding noticeable
 // startup delay. The old 100k value (12.5ms) was overly conservative.
@@ -55,6 +85,9 @@ export class DSPPipeline implements IDSPPipeline {
 
   // Reusable IQ sample buffer
   private iqSampleBuf = { i: new Float32Array(8192), q: new Float32Array(8192) };
+
+  // Reusable scratch for the noise-floor selection (avoids a per-block copy+sort)
+  private noiseScratch = new Float32Array(FFT_SIZE);
 
   // Startup transient discard
   private samplesDiscarded = 0;
@@ -128,11 +161,14 @@ export class DSPPipeline implements IDSPPipeline {
       }
       signalStrength = Math.max(-120, sum / spectrumData.length);
 
-      // Noise floor: median of lowest 25% of FFT bins
-      const sorted = Float32Array.from(spectrumData).sort();
-      const quarterLen = Math.floor(sorted.length / 4);
+      // Noise floor: ~12.5th-percentile bin (median of the lowest 25%). Select it
+      // in O(n) on a reusable scratch buffer rather than sorting a fresh copy of
+      // all 1024 bins every block (~976×/sec). Same value, no per-block garbage.
+      const nf = this.noiseScratch;
+      nf.set(spectrumData);
+      const quarterLen = Math.floor(nf.length / 4);
       const midIdx = Math.floor(quarterLen / 2);
-      noiseFloor = sorted[midIdx];
+      noiseFloor = quickSelect(nf, midIdx);
     } else {
       // Not enough data for FFT yet — return zero spectrum
       spectrumData = new Float32Array(FFT_SIZE);
@@ -160,7 +196,12 @@ export class DSPPipeline implements IDSPPipeline {
     let demodQ: Float32Array = qSamples;
 
     if (iqDecimFactor > 1) {
-      const iqTaps = Math.min(iqDecimFactor, 64);
+      // Anti-alias moving average before subsampling. StatefulMovingAverage uses
+      // a running sum, so it is O(1)/sample regardless of tap count — match taps
+      // to the decimation factor for a cutoff near the output Nyquist (capped to
+      // bound history memory). The old flat 64-tap cap left SSB/CW (factor ~167)
+      // filtering only to ~125 kHz while decimating to ~48 kHz → aliasing.
+      const iqTaps = Math.min(iqDecimFactor, 512);
       if (!this.iqLPFI || this.iqLPFI.taps !== iqTaps) {
         this.iqLPFI = new StatefulMovingAverage(iqTaps);
         this.iqLPFQ = new StatefulMovingAverage(iqTaps);
@@ -203,13 +244,15 @@ export class DSPPipeline implements IDSPPipeline {
       (audioSamples.length * this.sampleRate) / numSamples,
     );
 
-    // FM de-emphasis
-    if (this.mode === 'FM' || this.mode === 'WFM') {
-      if (audioSampleRate !== this.lastEffectiveAudioRate) {
+    // FM de-emphasis. Skip empty frames — a computed audioSampleRate of 0 would
+    // otherwise collide with the initial lastEffectiveAudioRate===0 sentinel and
+    // leave the filter unbuilt, so `deemphasisFilter.process()` would deref null.
+    if ((this.mode === 'FM' || this.mode === 'WFM') && audioSamples.length > 0) {
+      if (!this.deemphasisFilter || audioSampleRate !== this.lastEffectiveAudioRate) {
         this.lastEffectiveAudioRate = audioSampleRate;
         this.deemphasisFilter = new DeemphasisFilter(audioSampleRate);
       }
-      this.deemphasisFilter!.process(audioSamples);
+      this.deemphasisFilter.process(audioSamples);
     }
 
     return {

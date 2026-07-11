@@ -16,6 +16,7 @@ export interface PlayCall {
 export class MockAudioOutput implements IAudioOutput {
   // Recorded state ——————————————————————————————————————————————————————————
   initCalled = false;
+  initCount = 0;
   stopCalled = false;
   volume = 75;
   muted = false;
@@ -25,6 +26,7 @@ export class MockAudioOutput implements IAudioOutput {
   // IAudioOutput ————————————————————————————————————————————————————————————
   async init(): Promise<void> {
     this.initCalled = true;
+    this.initCount++;
   }
 
   play(samples: Float32Array, sampleRate: number, mode: DemodMode): void {
